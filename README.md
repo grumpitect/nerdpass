@@ -47,8 +47,10 @@ on your stream means a lot.
 - **Pick where the sound goes.** Under `// output` the panel lists every output (speakers, headphones, displays,
   interfaces). `system_default` (the default) follows the Mac's current output from Sound settings or Control
   Center. If the output you picked disconnects, the sound moves to the default output and returns when it is back.
-- **Never howls.** If your card is unplugged or switched off, Nerdpass waits for it and picks up again when it is
-  back. It never falls back to a microphone, which would feed your speakers back into it.
+- **Recovers by itself.** If your card is unplugged or switched off, the panel says it is disconnected and
+  Nerdpass picks up again as soon as it is back (on any port), with no start/stop needed. If the sound fails for
+  another reason, Nerdpass shows why and keeps retrying. It never falls back to a microphone, which would feed your
+  speakers back into it.
 - **always_on** (on by default): Nerdpass starts the sound every time it opens. Turn it off and Nerdpass opens
   stopped, waiting for you to press start.
 - **open_at_login** (on by default): Nerdpass opens when you log in, so with both on your card is audible from the
@@ -124,7 +126,7 @@ Certificate, Identity Type **Self Signed Root**, Certificate Type **Code Signing
 ~/Applications/Nerdpass.app/Contents/MacOS/Nerdpass --list-inputs                  # audio inputs (★ = capture card) and outputs
 ~/Applications/Nerdpass.app/Contents/MacOS/Nerdpass --start                        # launch with the sound on, even with always_on off
 ~/Applications/Nerdpass.app/Contents/MacOS/Nerdpass --snapshot panel.png           # render the panel to an image
-~/Applications/Nerdpass.app/Contents/MacOS/Nerdpass --snapshot panel.png --demo --look tally   # made-up inputs, any look
+~/Applications/Nerdpass.app/Contents/MacOS/Nerdpass --snapshot panel.png --demo --look tally   # made-up inputs, any look (add --unplugged for a disconnected card)
 ~/Applications/Nerdpass.app/Contents/MacOS/Nerdpass --snapshot-icons icons.png     # every menu bar icon state
 ~/Applications/Nerdpass.app/Contents/MacOS/Nerdpass --audio-check 8 --volume 200  # play 8 s and print the audio path's health
 ```
@@ -135,10 +137,10 @@ played, the buffer's delay, dropouts and the level. Quit the menu bar Nerdpass f
 ## Development
 
 ```bash
-swift test      # 49 tests: capture card detection, picking the input and output, start/stop, unplug and replug,
+swift test      # 56 tests: capture card detection, picking the input and output, start/stop, unplug and replug,
                 # always on at launch, volume curve and boost, soft clipper, the output buffer, settings,
                 # menu layout, meter scale and needle ballistics, looks (labels, on-air clock, dB scale),
-                # volume keys (reading the key events, steps, mute)
+                # volume keys (reading the key events, steps, mute), recovering from errors (retries, backoff)
 swift build
 ```
 

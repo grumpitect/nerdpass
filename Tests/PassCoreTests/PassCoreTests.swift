@@ -117,7 +117,7 @@ final class PassthroughTests: XCTestCase {
         pass.updateInputs([card, mic])
         pass.start()
         pass.updateInputs([mic])
-        XCTAssertEqual(pass.state, .waiting("Elgato 4K X"))
+        XCTAssertEqual(pass.state, .waiting("Elgato 4K X", lost: true))
         XCTAssertNil(backend.playing, "never switches to the microphone")
         pass.updateInputs([mic, card])
         XCTAssertEqual(pass.state, .flowing(card))
@@ -145,7 +145,7 @@ final class PassthroughTests: XCTestCase {
         pass.updateInputs([card])
         backend.failNext = Boom()
         pass.start()
-        XCTAssertEqual(pass.state, .failed("can't open Elgato 4K X: device busy"))
+        XCTAssertEqual(pass.state, .failed("can't open Elgato 4K X: device busy, retrying…"))
         pass.start()
         XCTAssertEqual(pass.state, .flowing(card))
     }
@@ -226,6 +226,7 @@ final class MenuTests: XCTestCase {
 
     func testStatusLines() {
         XCTAssertEqual(statusLine(.waiting("Elgato 4K X")), "waiting for Elgato 4K X…")
+        XCTAssertEqual(statusLine(.waiting("Elgato 4K X", lost: true)), "Elgato 4K X disconnected")
         XCTAssertEqual(statusLine(.failed("oops")), "oops")
     }
 }
@@ -548,5 +549,101 @@ final class VolumeKeyTests: XCTestCase {
         let allowed = menuEntries(for: MenuState(flow: .stopped, inputs: [card], selectedID: nil, volumePercent: 100,
                                                  alwaysOn: true, openAtLogin: true, volumeKeys: true, volumeKeysAllowed: true))
         XCTAssertFalse(allowed.contains(.allowVolumeKeys))
+    }
+}
+
+/// Runs scheduled retries by hand, so tests control time.
+final class ManualClock {
+    var pending: [(delay: TimeInterval, action: () -> Void)] = []
+    func schedule(_ delay: TimeInterval, _ action: @escaping () -> Void) { pending.append((delay, action)) }
+    /// Runs everything scheduled so far; returns the delays they were scheduled with.
+    @discardableResult func runAll() -> [TimeInterval] {
+        let now = pending; pending = []
+        now.forEach { $0.action() }
+        return now.map(\.delay)
+    }
+}
+
+final class RecoveryTests: XCTestCase {
+    var backend: FakeBackend!
+    var clock: ManualClock!
+    var pass: Passthrough!
+
+    override func setUp() {
+        backend = FakeBackend()
+        clock = ManualClock()
+        let c = clock!
+        pass = Passthrough(backend: backend, settings: PassSettings(defaults: UserDefaults(suiteName: UUID().uuidString)!),
+                           schedule: { c.schedule($0, $1) })
+        pass.updateInputs([card, mic])
+        pass.start()
+    }
+
+    /// What happens on a real unplug: the capture session reports an error first, then the device list updates.
+    func testUnplugErrorThenDeviceListWaitsAndReplugResumes() {
+        pass.interrupted("audio stopped: the device was disconnected")
+        XCTAssertNil(backend.playing)
+        pass.updateInputs([mic])
+        XCTAssertEqual(pass.state, .waiting("Elgato 4K X", lost: true), "a clear disconnected state, not a dead error")
+        XCTAssertEqual(statusLine(pass.state), "Elgato 4K X disconnected")
+        clock.runAll()                                    // a retry due meanwhile changes nothing
+        XCTAssertEqual(pass.state, .waiting("Elgato 4K X", lost: true))
+        let moved = AudioInput(id: "card-1-other-port", name: "Elgato 4K X")
+        pass.updateInputs([mic, moved])
+        XCTAssertEqual(pass.state, .flowing(moved), "resumes by itself, even on another port")
+        XCTAssertEqual(backend.playing, "card-1-other-port")
+    }
+
+    func testUnplugWhenTheDeviceListIsAlreadyUpdated() {
+        pass.updateInputs([mic])
+        pass.interrupted("audio stopped")
+        XCTAssertEqual(pass.state, .waiting("Elgato 4K X", lost: true))
+        pass.updateInputs([mic, card])
+        XCTAssertEqual(pass.state, .flowing(card))
+    }
+
+    func testAnErrorWithTheCardStillThereRetriesWithBackoff() {
+        pass.interrupted("audio stopped: something went wrong")
+        XCTAssertEqual(pass.state, .failed("audio stopped: something went wrong, retrying…"))
+        backend.failNext = Boom()
+        XCTAssertEqual(clock.runAll(), [2])
+        XCTAssertEqual(pass.state, .failed("can't open Elgato 4K X: device busy, retrying…"))
+        backend.failNext = Boom()
+        XCTAssertEqual(clock.runAll(), [4])
+        XCTAssertEqual(clock.runAll(), [8])
+        XCTAssertEqual(pass.state, .flowing(card), "recovers on its own")
+        XCTAssertTrue(clock.pending.isEmpty, "no retries once playing")
+    }
+
+    func testRetryDelays() {
+        XCTAssertEqual((0..<6).map(Passthrough.retryDelay(after:)), [2, 4, 8, 15, 15, 15])
+    }
+
+    func testADeviceChangeRetriesAFailureRightAway() {
+        backend.failNext = Boom()
+        pass.stop(); pass.start()
+        XCTAssertEqual(pass.state, .failed("can't open Elgato 4K X: device busy, retrying…"))
+        pass.updateInputs([card, mic])                   // the card woke up or was replugged
+        XCTAssertEqual(pass.state, .flowing(card))
+    }
+
+    func testStopCancelsRetriesAndInterruptionsAfterStopStayStopped() {
+        pass.interrupted("audio stopped")
+        pass.stop()
+        clock.runAll()
+        XCTAssertEqual(pass.state, .stopped)
+        XCTAssertNil(backend.playing)
+        pass.interrupted("late error from the old session")
+        XCTAssertEqual(pass.state, .stopped)
+        pass.updateInputs([card])
+        XCTAssertEqual(pass.state, .stopped, "doesn't start by itself after the user stopped it")
+    }
+
+    func testNoAccessIsNotRetried() {
+        pass.fail("no access to audio inputs")
+        XCTAssertTrue(clock.pending.isEmpty, "nothing to retry")
+        XCTAssertEqual(pass.state, .failed("no access to audio inputs"))
+        pass.updateInputs([card, mic])
+        XCTAssertEqual(pass.state, .failed("no access to audio inputs"))
     }
 }

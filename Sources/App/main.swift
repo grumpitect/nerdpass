@@ -129,7 +129,8 @@ final class CaptureBackend: PassBackend {
     private let tapQueue = DispatchQueue(label: "nerdpass.capture", qos: .userInteractive)
     /// startRunning and stopRunning block, so they run off the main thread, in order.
     private let queue = DispatchQueue(label: "nerdpass.session")
-    /// Called on the main thread when the sound stops for a reason outside Nerdpass (the card in use elsewhere).
+    /// Called on the main thread when the sound stops for a reason outside Nerdpass (the card unplugged, or in use
+    /// elsewhere).
     var onError: ((String) -> Void)?
     /// Frames the output has played (for `--audio-check`).
     private(set) var framesOut = 0
@@ -314,7 +315,8 @@ final class AppModel: ObservableObject {
         pass = Passthrough(backend: backend, settings: settings)
         volumePercent = pass.volumePercent
         pass.onChange = { [weak self] in self?.refresh() }
-        (backend as? CaptureBackend)?.onError = { [weak self] in self?.pass.fail($0) }
+        // An audio error (typically the card unplugged) is recovered from: Nerdpass waits for the card or retries.
+        (backend as? CaptureBackend)?.onError = { [weak self] in self?.pass.interrupted($0) }
     }
 
     /// Set by `--snapshot --demo --denied` to show the permission row without changing the real permission.
@@ -1529,7 +1531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // `--snapshot <file.png>` renders the panel to an image and quits (for checking the UI without clicking).
         // With `--demo` it shows made-up inputs with the sound on, and leaves the settings alone (for the README);
         // `--look needle|phosphor|tally` picks the look, and `--level <dBFS>` the sound level (-22 by default);
-        // `--denied` shows the row for allowing audio input.
+        // `--denied` shows the row for allowing audio input; `--unplugged` the card unplugged while playing.
         if let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
             let shown: AppModel
             if args.contains("--demo") {
@@ -1546,6 +1548,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 shown.refresh()
                 shown.flowStartedAt = Date().addingTimeInterval(-764)
                 shown.showDenied = args.contains("--denied")
+                if args.contains("--unplugged") {                  // the card unplugged while playing
+                    shown.pass.updateInputs([AudioInput(id: "mic", name: "MacBook Pro Microphone"),
+                                             AudioInput(id: "usb", name: "USB Audio Interface")])
+                    for _ in 0..<30 { shown.stepMeter(1.0 / 30) }
+                }
                 if let j = args.firstIndex(of: "--level"), args.indices.contains(j + 1), let db = Float(args[j + 1]) {
                     shown.levelDecibels = { db }
                     for _ in 0..<60 { shown.stepMeter(1.0 / 30) }
@@ -1701,7 +1708,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Runs the meter at 20 frames a second while there is something to animate (sound flowing, waiting for the
     /// card, or the needle and backlight still settling after a stop). Then the timer stops and the icon holds still.
     private func updateStatusIcon() {
-        statusItem.button?.toolTip = "Nerdpass: " + statusLine(model.pass.state, output: model.pass.selectedOutput?.name)
+        var tip = "Nerdpass: " + statusLine(model.pass.state, output: model.pass.selectedOutput?.name)
+        if case .waiting(_, lost: true) = model.pass.state { tip += ". Nerdpass resumes when it's back." }
+        statusItem.button?.toolTip = tip
         model.stepMeter(0)
         drawStatusIcon()
         guard iconTimer == nil, !model.meter.isIdle else { return }
