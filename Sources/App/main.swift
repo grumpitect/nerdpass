@@ -1289,21 +1289,24 @@ struct NerdView: View {
 
 // MARK: - Menu bar icon
 
-/// The menu bar icon, per look, in the family's rounded ring. Stopped, it is a template image (macOS tints it).
-/// Needle: a tiny VU meter whose needle follows the sound (orange), or sweeps slowly while waiting (blue).
-/// Phosphor: a scope screen with a live trace (green); waiting, a dot hunts along a dashed line (amber); stopping
-/// plays the TV power-off. Tally: a lamp, solid red and still while on air, blinking amber on standby.
+/// The menu bar icon, per look. Stopped, it is a template image (macOS tints it).
+/// Needle: a tiny VU meter whose needle follows the sound (orange). Phosphor: a scope screen with a live trace (green);
+/// stopping plays the TV power-off. Tally: a lamp, solid red and still while on air. Burst: the wave itself.
+/// While the card is disconnected (or not there yet) every look shows its resting icon with a slash through it,
+/// still, like macOS's own "unavailable" icons: nothing moves, so it reads as "no signal", not as playing.
 enum StatusIcon {
     static let size = NSSize(width: 22, height: 22)
 
     static func isTemplate(_ look: Look, _ meter: MeterAnimator) -> Bool {
-        look == .tally ? meter.mode == .off : meter.isIdle
+        if meter.mode == .waiting { return true }
+        return look == .tally ? meter.mode == .off : meter.isIdle
     }
 
     static func image(look: Look, meter: MeterAnimator, darkMenuBar: Bool) -> NSImage {
         let p = Palette.of(look), template = isTemplate(look, meter)
         let ink: NSColor = template ? .black : (darkMenuBar ? p.inkDarkBarNS : p.inkLightBarNS)
         let img = NSImage(size: size, flipped: true) { _ in
+            if meter.mode == .waiting { drawDisconnected(look); return true }
             switch look {
             case .needle: drawNeedle(meter, p, ink, template)
             case .phosphor: drawPhosphor(meter, p, ink, template)
@@ -1314,6 +1317,50 @@ enum StatusIcon {
         }
         img.isTemplate = template
         return img
+    }
+
+    /// The look's resting icon with a slash from top left to bottom right. The band under the slash is cleared first,
+    /// so the slash stays readable over the icon's own strokes at 22 pt.
+    private static func drawDisconnected(_ look: Look) {
+        let ink = NSColor.black
+        switch look {
+        case .needle:
+            ring(ink)
+            let pivot = NSPoint(x: 11, y: 17)
+            let arc = NSBezierPath()
+            for i in 0...16 {
+                let a = (-45 + Double(i) / 16 * 90) * Double.pi / 180
+                let point = NSPoint(x: pivot.x + CGFloat(sin(a)) * 9, y: pivot.y - CGFloat(cos(a)) * 9)
+                i == 0 ? arc.move(to: point) : arc.line(to: point)
+            }
+            arc.lineWidth = 1.2; ink.setStroke(); ink.setFill(); arc.stroke()
+            // No needle: at rest it lies along the slash and would read as a second one. A pivot dot instead.
+            NSBezierPath(ovalIn: NSRect(x: pivot.x - 1.3, y: pivot.y - 1.3, width: 2.6, height: 2.6)).fill()
+        case .phosphor:
+            let screen = NSBezierPath(roundedRect: NSRect(x: 2, y: 4, width: 18, height: 14), xRadius: 4, yRadius: 4)
+            screen.lineWidth = 1.5; ink.setStroke(); screen.stroke()
+            let line = NSBezierPath(); line.move(to: NSPoint(x: 5, y: 11)); line.line(to: NSPoint(x: 17, y: 11))
+            line.lineWidth = 1.6; line.lineCapStyle = .round; line.stroke()
+        case .tally:
+            ring(ink)
+            let lamp = NSBezierPath(ovalIn: NSRect(x: 5.8, y: 5.8, width: 10.4, height: 10.4))
+            lamp.lineWidth = 1.6; ink.setStroke(); lamp.stroke()
+        case .burst:
+            let wave = NSBezierPath(); wave.lineWidth = 1.8; wave.lineCapStyle = .round; wave.lineJoinStyle = .round
+            for i in 0...64 {
+                let u = Double(i) / 64
+                let point = NSPoint(x: 3 + 16 * CGFloat(u), y: 11 - CGFloat(waveHeight(at: u, level: 0.55, time: 0.1, ripple: false) * 5))
+                i == 0 ? wave.move(to: point) : wave.line(to: point)
+            }
+            ink.setStroke(); wave.stroke()
+        }
+        let slash = NSBezierPath()
+        slash.move(to: NSPoint(x: 3.5, y: 3.5)); slash.line(to: NSPoint(x: 18.5, y: 18.5))
+        slash.lineCapStyle = .round
+        NSGraphicsContext.current?.compositingOperation = .clear
+        slash.lineWidth = 4.2; slash.stroke()
+        NSGraphicsContext.current?.compositingOperation = .sourceOver
+        slash.lineWidth = 1.7; ink.setStroke(); slash.stroke()
     }
 
     private static func ring(_ color: NSColor) {
@@ -1693,6 +1740,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var iconTimer: Timer?
     private let iconRenderer = StatusIconRenderer()
 
+    /// Whether the meter has anything to animate. While the card is missing the menu bar icon is a still
+    /// "disconnected" glyph, so the timer only runs then to drive the panel's waiting animations, while it is open.
+    private var iconNeedsAnimation: Bool {
+        !model.meter.isIdle && (!model.isWaiting || panel?.isVisible == true)
+    }
+
     /// Shows the icon for the current state, when it looks different from the one shown.
     private func drawStatusIcon() {
         if let image = iconRenderer.render(look: model.look, meter: model.meter, darkMenuBar: isDarkMenuBar) {
@@ -1705,15 +1758,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
-    /// Runs the meter at 20 frames a second while there is something to animate (sound flowing, waiting for the
-    /// card, or the needle and backlight still settling after a stop). Then the timer stops and the icon holds still.
+    /// Runs the meter at 20 frames a second while there is something to animate (sound flowing, the needle and
+    /// backlight still settling after a stop, or the open panel waiting for the card). Then the timer stops and the
+    /// icon holds still.
     private func updateStatusIcon() {
         var tip = "Nerdpass: " + statusLine(model.pass.state, output: model.pass.selectedOutput?.name)
         if case .waiting(_, lost: true) = model.pass.state { tip += ". Nerdpass resumes when it's back." }
         statusItem.button?.toolTip = tip
         model.stepMeter(0)
         drawStatusIcon()
-        guard iconTimer == nil, !model.meter.isIdle else { return }
+        guard iconTimer == nil, iconNeedsAnimation else { return }
         lastTick = Date()
         let t = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] timer in
             guard let self else { return }
@@ -1721,7 +1775,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.model.stepMeter(now.timeIntervalSince(self.lastTick))
             self.lastTick = now
             self.drawStatusIcon()
-            if self.model.meter.isIdle { timer.invalidate(); self.iconTimer = nil }
+            if !self.iconNeedsAnimation { timer.invalidate(); self.iconTimer = nil }
         }
         RunLoop.main.add(t, forMode: .common)
         iconTimer = t
@@ -1789,6 +1843,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resizePanel()
         p.orderFrontRegardless()
         p.makeKey()
+        updateStatusIcon()                                // the panel's animations need the meter running
         // Clicks outside close the panel, except on our own menu bar icon: that click reaches togglePanel.
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self else { return }

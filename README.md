@@ -21,22 +21,21 @@ on your stream means a lot.
 
 ## Features
 
-- **Menu bar only.** No Dock icon, no window. The menu bar icon follows the card's sound while it plays, shows when
-  Nerdpass is waiting for the card, and rests (tinted like any other menu bar icon) when stopped. Click it for the
-  panel.
+- **Menu bar only.** No Dock icon, no window. The menu bar icon follows the card's sound while it plays and rests
+  (tinted like any other menu bar icon) when stopped. While the card is disconnected it holds still with a slash
+  through it, like macOS's own "unavailable" icons. Click it for the panel.
 - **Four looks.** Pick one under `look` in the panel:
   - **burst** (the default): from the app icon: deep navy with a wave glowing from cyan into blue, a pill-shaped
     start/stop and a glowing volume knob. The menu bar icon is the wave itself, still when stopped and moving with the
-    sound while it plays; waiting, it breathes in violet.
+    sound while it plays.
   - **needle**: a backlit analog VU meter on a walnut faceplate. The menu bar icon is a tiny meter
     whose needle swings with the sound, and the panel draws the cable from your card to your speakers with a live
     waveform travelling along it. Starting warms the meter up with a flicker and kicks the needle to +3.
   - **phosphor**: an oscilloscope, green trace on a dark CRT. The menu bar icon is a scope screen with a live trace;
-    waiting, a dot hunts along a dashed line. start() sweeps a beam across the panel, and stop() plays the old TV
-    power-off.
+    start() sweeps a beam across the panel, and stop() plays the old TV power-off.
   - **tally**: a broadcast switcher. take() wipes a red on-air strip across the panel and lights a LIVE chip with a
     clock of how long the card has been on air; cut() switches off in one frame. The menu bar icon is a tally lamp:
-    solid red on air, blinking amber on standby. The fader is labelled in dB.
+    solid red on air. The fader is labelled in dB.
 - **Start and stop** with one button (or Space while the panel is open).
 - **Volume** from 0 to 200%, 100% by default (the card's own level, at the middle of the control). Below 100% the
   scale follows VLC's cubic curve, so 50% sounds about half as loud. Above 100% Nerdpass boosts the sound, up to 2x
